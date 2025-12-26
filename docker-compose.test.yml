@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  # Test databases
+  postgres-test:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: sira_test
+      POSTGRES_USER: sira
+      POSTGRES_PASSWORD: sira_test_password
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  redis-test:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    tmpfs:
+      - /data
+
+  # Integration test runner
+  integration-tests:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_test_password@postgres-test:5432/sira_test
+      - REDIS_URL=redis://redis-test:6379
+      - API_GATEWAY_URL=http://api-gateway:8000
+      - SCRAPER_SERVICE_URL=http://scraper-service:8001
+    depends_on:
+      - postgres-test
+      - redis-test
+      - api-gateway
+      - scraper-service
+    volumes:
+      - ./tests:/app/tests
+    command: pytest tests/integration/ -v
+
+  # Minimal services for testing
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_test_password@postgres-test:5432/sira_test
+      - REDIS_URL=redis://redis-test:6379
+      - JWT_SECRET_KEY=test_jwt_secret_key
+    depends_on:
+      - postgres-test
+      - redis-test
+    ports:
+      - "8000:8000"
+
+  scraper-service:
+    build:
+      context: ./services/scraper
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_test_password@postgres-test:5432/sira_test
+      - REDIS_URL=redis://redis-test:6379
+    depends_on:
+      - postgres-test
+      - redis-test
+    ports:
+      - "8001:8001"

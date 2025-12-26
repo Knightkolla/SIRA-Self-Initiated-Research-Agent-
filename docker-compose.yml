@@ -1,0 +1,302 @@
+version: '3.8'
+
+services:
+  # Databases
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: sira
+      POSTGRES_USER: sira
+      POSTGRES_PASSWORD: sira_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sira"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: 6333
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  neo4j:
+    image: neo4j:5
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/sira_dev_password
+      NEO4J_PLUGINS: '["apoc"]'
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "sira_dev_password", "RETURN 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: sira
+      MINIO_ROOT_PASSWORD: sira_dev_password
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Core Services
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET_KEY=dev_jwt_secret_key_change_in_production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/api-gateway:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  scraper-service:
+    build:
+      context: ./services/scraper
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/scraper:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8001 --reload
+
+  parser-service:
+    build:
+      context: ./services/parser
+      dockerfile: Dockerfile
+    ports:
+      - "8002:8002"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - MINIO_URL=http://minio:9000
+      - MINIO_ACCESS_KEY=sira
+      - MINIO_SECRET_KEY=sira_dev_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/parser:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8002 --reload
+
+  embeddings-service:
+    build:
+      context: ./services/embeddings
+      dockerfile: Dockerfile
+    ports:
+      - "8003:8003"
+    environment:
+      - QDRANT_URL=http://qdrant:6333
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/embeddings:/app
+      - embeddings_models:/app/models
+    command: uvicorn main:app --host 0.0.0.0 --port 8003 --reload
+
+  ranking-engine:
+    build:
+      context: ./services/ranking
+      dockerfile: Dockerfile
+    ports:
+      - "8004:8004"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - QDRANT_URL=http://qdrant:6333
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    volumes:
+      - ./services/ranking:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8004 --reload
+
+  gap-analyzer:
+    build:
+      context: ./services/gap-analyzer
+      dockerfile: Dockerfile
+    ports:
+      - "8005:8005"
+    environment:
+      - NEO4J_URL=bolt://neo4j:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASSWORD=sira_dev_password
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./services/gap-analyzer:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8005 --reload
+
+  dialogue-agent:
+    build:
+      context: ./services/dialogue
+      dockerfile: Dockerfile
+    ports:
+      - "8006:8006"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/dialogue:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8006 --reload
+
+  report-generator:
+    build:
+      context: ./services/reports
+      dockerfile: Dockerfile
+    ports:
+      - "8007:8007"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - MINIO_URL=http://minio:9000
+      - MINIO_ACCESS_KEY=sira
+      - MINIO_SECRET_KEY=sira_dev_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/reports:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8007 --reload
+
+  user-profile:
+    build:
+      context: ./services/user-profile
+      dockerfile: Dockerfile
+    ports:
+      - "8008:8008"
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/user-profile:/app
+    command: uvicorn main:app --host 0.0.0.0 --port 8008 --reload
+
+  # Background Workers
+  celery-worker:
+    build:
+      context: ./services/scraper
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/scraper:/app
+    command: celery -A worker.celery worker --loglevel=info
+
+  celery-beat:
+    build:
+      context: ./services/scraper
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://sira:sira_dev_password@postgres:5432/sira
+      - REDIS_URL=redis://redis:6379
+      - CELERY_BROKER_URL=redis://redis:6379/1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/scraper:/app
+    command: celery -A worker.celery beat --loglevel=info
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  neo4j_data:
+  minio_data:
+  embeddings_models:
+
+networks:
+  default:
+    name: sira-network
