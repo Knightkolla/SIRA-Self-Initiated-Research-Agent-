@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     ARXIV_RATE_LIMIT_SECONDS: int = 3  # ArXiv recommends 3 seconds between requests
     ARXIV_MAX_RESULTS: int = 100
     
+    # Semantic Scholar Settings
+    SEMANTIC_SCHOLAR_API_URL: str = "https://api.semanticscholar.org/graph/v1"
+    SEMANTIC_SCHOLAR_RATE_LIMIT_SECONDS: int = 1  # 1 request per second for free tier
+    SEMANTIC_SCHOLAR_MAX_RESULTS: int = 100
+
+    
     # Retry Settings
     MAX_RETRIES: int = 3
     RETRY_WAIT_SECONDS: int = 2

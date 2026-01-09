@@ -6,7 +6,6 @@ import structlog
 from sqlalchemy.exc import IntegrityError
 
 from worker import celery_app
-from clients.arxiv_client import ArxivClient
 from core.database import SessionLocal, Paper
 from schemas.paper import PaperCreate
 
@@ -20,7 +19,7 @@ def scrape_papers_task(self, query: str, source: str = "arxiv", max_results: int
     
     Args:
         query: Search query
-        source: Source to scrape from (currently only 'arxiv')
+        source: Source to scrape from ('arxiv' or 'semantic_scholar')
         max_results: Maximum number of results
         
     Returns:
@@ -29,11 +28,16 @@ def scrape_papers_task(self, query: str, source: str = "arxiv", max_results: int
     logger.info(f"Starting scrape task", task_id=self.request.id, query=query, source=source)
     
     try:
-        # Get the appropriate client
+        # Get the appropriate client (Factory Pattern)
         if source.lower() == "arxiv":
+            from clients.arxiv_client import ArxivClient
             client = ArxivClient()
+        elif source.lower() in ["semantic_scholar", "semantic-scholar", "s2"]:
+            from clients.semantic_scholar_client import SemanticScholarClient
+            client = SemanticScholarClient()
         else:
-            raise ValueError(f"Unsupported source: {source}")
+            raise ValueError(f"Unsupported source: {source}. Supported sources: arxiv, semantic_scholar")
+
         
         # Search for papers
         papers = client.search_with_retry(query, max_results)
