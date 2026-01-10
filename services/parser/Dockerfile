@@ -5,7 +5,7 @@ WORKDIR /app
 # Install system dependencies for GROBID and PDF processing
 RUN apt-get update && apt-get install -y \
     gcc \
-    openjdk-11-jre-headless \
+    openjdk-17-jre-headless \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
