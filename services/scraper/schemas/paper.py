@@ -4,6 +4,7 @@ Pydantic schemas for paper data validation
 from pydantic import BaseModel, Field, HttpUrl
 from typing import List, Optional
 from datetime import datetime
+from uuid import UUID
 
 
 class PaperBase(BaseModel):
@@ -21,13 +22,17 @@ class PaperCreate(PaperBase):
     """Schema for creating a new paper"""
     id: str = Field(..., min_length=1, max_length=255)
     source: str = Field(..., min_length=1, max_length=50)
+    doi: Optional[str] = Field(None, max_length=255)
 
 
 class PaperResponse(PaperBase):
     """Schema for paper response"""
-    id: str
+    id: UUID | str
     source: str
     created_at: datetime
+    doi: Optional[str] = None
+    arxiv_id: Optional[str] = None
+    citation_count: int = 0
     
     class Config:
         from_attributes = True

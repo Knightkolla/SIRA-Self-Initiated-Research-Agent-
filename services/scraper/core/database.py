@@ -1,10 +1,17 @@
 """
-Database models and connection for Scraper Service
+Database models and connection for Scraper Service.
+
+The scraper writes into the canonical SIRA PostgreSQL schema owned by the API
+gateway/Alembic migrations. Source-specific identifiers, authors, and categories
+are kept in ``metadata`` so the shared ``papers`` table remains consistent.
 """
-from sqlalchemy import Column, String, Text, DateTime, Integer, ARRAY, create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from __future__ import annotations
+
+from sqlalchemy import Column, String, Text, Integer, create_engine
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
+from sqlalchemy.orm import declarative_base, sessionmaker
 from datetime import datetime
+import uuid
 import structlog
 
 from core.config import settings
@@ -15,26 +22,41 @@ Base = declarative_base()
 
 
 class Paper(Base):
-    """Paper model for storing scraped academic papers"""
+    """Canonical paper model for storing scraped academic papers."""
+
     __tablename__ = "papers"
-    
-    id = Column(String, primary_key=True)  # ArXiv ID or DOI
-    title = Column(String, nullable=False)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title = Column(Text, nullable=False)
     abstract = Column(Text)
-    authors = Column(ARRAY(String))  # List of author names
-    published_date = Column(DateTime)
-    updated_date = Column(DateTime)
-    pdf_url = Column(String)
-    source = Column(String)  # 'arxiv', 'semantic_scholar', etc.
-    categories = Column(ARRAY(String))  # Subject categories
-    created_at = Column(DateTime, default=datetime.utcnow)
-    
+    published_date = Column(TIMESTAMP(timezone=True))
+    updated_date = Column(TIMESTAMP(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    source = Column(String(50), nullable=False)
+    doi = Column(String(255), unique=True, nullable=True)
+    arxiv_id = Column(String(50), unique=True, nullable=True)
+    pdf_url = Column(Text)
+    citation_count = Column(Integer, default=0)
+    metadata_ = Column("metadata", JSONB, default=dict)
+    created_at = Column(TIMESTAMP(timezone=True), default=datetime.utcnow)
+
+    @property
+    def authors(self) -> list[str]:
+        return (self.metadata_ or {}).get("authors", [])
+
+    @property
+    def categories(self) -> list[str]:
+        return (self.metadata_ or {}).get("categories", [])
+
     def __repr__(self):
         return f"<Paper(id={self.id}, title={self.title[:50]})>"
 
 
-# Database engine
-engine = create_engine(settings.DATABASE_URL, echo=settings.DEBUG)
+def _sync_database_url(url: str) -> str:
+    """Convert async SQLAlchemy URLs to a sync driver for this service."""
+    return url.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+
+
+engine = create_engine(_sync_database_url(settings.DATABASE_URL), echo=settings.DEBUG)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

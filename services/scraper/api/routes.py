@@ -3,7 +3,9 @@ API Endpoints for Scraper Service
 """
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
 from typing import List
+from uuid import UUID
 import structlog
 
 from schemas.paper import ScrapeRequest, ScrapeResponse, PaperResponse
@@ -137,7 +139,20 @@ async def get_paper(paper_id: str, db: Session = Depends(get_db)):
     Returns:
         Paper details
     """
-    paper = db.query(Paper).filter(Paper.id == paper_id).first()
+    paper = None
+    try:
+        paper = db.query(Paper).filter(Paper.id == UUID(paper_id)).first()
+    except ValueError:
+        paper = (
+            db.query(Paper)
+            .filter(
+                or_(
+                    Paper.arxiv_id == paper_id,
+                    Paper.metadata_["external_id"].astext == paper_id,
+                )
+            )
+            .first()
+        )
     
     if not paper:
         raise HTTPException(status_code=404, detail=f"Paper not found: {paper_id}")
