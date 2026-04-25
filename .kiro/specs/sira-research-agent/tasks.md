@@ -10,7 +10,7 @@
   - Implement basic CI/CD pipeline with GitHub Actions
   - _Requirements: 7.5, 7.6_
 
-- [ ] 2. Implement core database schemas and connections
+- [x] 2. Implement core database schemas and connections
 
   - Design and create PostgreSQL schemas with JSONB support for flexible metadata
   - Create optimized indexes for full-text search and query performance
@@ -21,7 +21,7 @@
   - Create database migration scripts and seeding utilities
   - _Requirements: 7.1, 7.2_
 
-- [ ] 3. Build API Gateway with authentication system
+- [x] 3. Build API Gateway with authentication system
   - Implement FastAPI application with route structure
   - Create JWT-based authentication and authorization system
   - Add rate limiting middleware with Redis backend
@@ -32,7 +32,7 @@
 
 ## Phase 2: Data Ingestion and Processing Pipeline
 
-- [ ] 4. Implement multi-source scraper service
+- [x] 4. Implement multi-source scraper service
 
   - Create base scraper interface and abstract classes
   - Implement ArXiv API scraper with XML parsing and rate limiting
@@ -44,7 +44,7 @@
   - Write integration tests for each scraper adapter
   - _Requirements: 1.1, 1.2, 1.3, 1.4_
 
-- [ ] 5. Build PDF parsing and text extraction service
+- [x] 5. Build PDF parsing and text extraction service
 
   - Integrate GROBID for PDF structure parsing and text extraction
   - Implement named entity recognition pipeline using spaCy
@@ -55,7 +55,7 @@
   - Write unit tests for parsing accuracy and error handling
   - _Requirements: 1.4, 1.5_
 
-- [ ] 6. Develop embeddings generation service
+- [x] 6. Develop embeddings generation service
   - Set up SciBERT model serving with HuggingFace Transformers
   - Implement batch embedding generation with GPU optimization
   - Create real-time embedding API endpoints
@@ -67,7 +67,7 @@
 
 ## Phase 3: Search and Ranking System
 
-- [ ] 7. Implement vector similarity search functionality
+- [x] 7. Implement vector similarity search functionality
 
   - Create Qdrant integration for vector storage and retrieval
   - Implement HNSW indexing for efficient similarity search

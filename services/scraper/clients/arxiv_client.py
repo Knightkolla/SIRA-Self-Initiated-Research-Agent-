@@ -63,6 +63,9 @@ class ArxivClient(BaseScraper):
         
         return papers
     
+    def get_source_name(self) -> str:
+        return "arxiv"
+
     def _convert_to_paper(self, result: arxiv.Result) -> PaperCreate:
         """
         Convert ArXiv result to PaperCreate schema.

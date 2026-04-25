@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     SEMANTIC_SCHOLAR_RATE_LIMIT_SECONDS: int = 1  # 1 request per second for free tier
     SEMANTIC_SCHOLAR_MAX_RESULTS: int = 100
 
+    # PubMed E-utilities Settings
+    PUBMED_RATE_LIMIT_SECONDS: float = 0.4  # ~3 req/s without API key
+    PUBMED_MAX_RESULTS: int = 200
+
+    # OpenReview Settings
+    OPENREVIEW_RATE_LIMIT_SECONDS: float = 1.0
+    OPENREVIEW_MAX_RESULTS: int = 200
+
     
     # Retry Settings
     MAX_RETRIES: int = 3
@@ -41,6 +49,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        extra = "ignore"
 
 
 settings = Settings()

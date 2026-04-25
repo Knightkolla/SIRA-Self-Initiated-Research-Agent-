@@ -1,43 +1,47 @@
 """
 SIRA API Gateway - Main FastAPI application
 """
-from fastapi import FastAPI, Request
+from contextlib import asynccontextmanager
+
+import structlog
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from contextlib import asynccontextmanager
-import structlog
 
-from core.config import settings
-from core.database import init_db
 from api.v1.router import api_router
-from middleware.rate_limit import RateLimitMiddleware
+from core.config import settings
+from core.database import close_db, init_db
 from middleware.logging import LoggingMiddleware
-
+from middleware.rate_limit import RateLimitMiddleware
 
 logger = structlog.get_logger()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan events"""
-    # Startup
+    """Application lifespan: initialise and tear down all connections."""
     logger.info("Starting SIRA API Gateway")
     await init_db()
     yield
-    # Shutdown
     logger.info("Shutting down SIRA API Gateway")
+    await close_db()
 
 
 app = FastAPI(
     title="SIRA API Gateway",
-    description="Self-Initiated Research Agent - API Gateway",
+    description=(
+        "Self-Initiated Research Agent – API Gateway.\n\n"
+        "Provides authentication, paper search, and proxying to downstream services."
+    ),
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/docs" if settings.DEBUG else None,
-    redoc_url="/redoc" if settings.DEBUG else None,
+    # Always expose OpenAPI docs (restrict via NGINX in production)
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
 )
 
-# Middleware
+# ── Middleware (applied in reverse order) ──────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_HOSTS,
@@ -54,32 +58,32 @@ app.add_middleware(
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(LoggingMiddleware)
 
-# Routes
+# ── Routes ─────────────────────────────────────────────────────────────────
 app.include_router(api_router, prefix="/api/v1")
 
 
-@app.get("/health")
-async def health_check():
-    """Health check endpoint"""
+@app.get("/health", tags=["health"])
+async def root_health():
+    """Lightweight liveness probe (no DB calls)."""
     return {"status": "healthy", "service": "api-gateway"}
 
 
-@app.get("/")
+@app.get("/", tags=["meta"])
 async def root():
-    """Root endpoint"""
     return {
         "message": "SIRA API Gateway",
         "version": "1.0.0",
-        "docs": "/docs" if settings.DEBUG else "Documentation disabled in production"
+        "docs": "/docs",
     }
 
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
         port=8000,
         reload=settings.DEBUG,
-        log_level=settings.LOG_LEVEL.lower()
+        log_level=settings.LOG_LEVEL.lower(),
     )

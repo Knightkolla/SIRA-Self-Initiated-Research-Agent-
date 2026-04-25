@@ -1,63 +1,62 @@
 """
-Rate limiting middleware
+Rate limiting middleware using the shared Redis connection pool.
+Uses a sliding-window counter keyed by client IP.
 """
-from fastapi import Request, Response, HTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
-import redis.asyncio as redis
-import time
+from __future__ import annotations
+
 import structlog
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from core.config import settings
 
 logger = structlog.get_logger()
 
+# Paths that bypass rate limiting
+_EXEMPT_PATHS = frozenset(["/health", "/", "/docs", "/redoc", "/openapi.json", "/api/v1/health"])
+
+
+def _get_redis():
+    """Thin wrapper around get_redis_client – exists so tests can patch it."""
+    from core.database import get_redis_client  # lazy import avoids heavy deps at module load
+
+    return get_redis_client()
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Rate limiting middleware using Redis"""
-    
-    def __init__(self, app):
-        super().__init__(app)
-        self.redis_client = None
-    
+    """Sliding-window rate limiter backed by Redis."""
+
     async def dispatch(self, request: Request, call_next):
-        # Initialize Redis client if not already done
-        if self.redis_client is None:
-            try:
-                self.redis_client = redis.from_url(settings.REDIS_URL)
-            except Exception as e:
-                logger.warning("Redis not available for rate limiting", error=str(e))
-                return await call_next(request)
-        
-        # Skip rate limiting for health checks
-        if request.url.path in ["/health", "/", "/docs", "/redoc", "/openapi.json"]:
+        if request.url.path in _EXEMPT_PATHS:
             return await call_next(request)
-        
-        # Get client IP
-        client_ip = request.client.host
+
+        client_ip = request.client.host if request.client else "unknown"
         key = f"rate_limit:{client_ip}"
-        
+
         try:
-            # Check current request count
-            current_requests = await self.redis_client.get(key)
-            
-            if current_requests is None:
-                # First request in window
-                await self.redis_client.setex(key, settings.RATE_LIMIT_WINDOW, 1)
+            redis = _get_redis()
+            current = await redis.get(key)
+
+            if current is None:
+                await redis.setex(key, settings.RATE_LIMIT_WINDOW, 1)
+            elif int(current) >= settings.RATE_LIMIT_REQUESTS:
+                ttl = await redis.ttl(key)
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": "Rate limit exceeded. Please try again later.",
+                        "retry_after": ttl,
+                    },
+                    headers={"Retry-After": str(ttl)},
+                )
             else:
-                current_count = int(current_requests)
-                if current_count >= settings.RATE_LIMIT_REQUESTS:
-                    raise HTTPException(
-                        status_code=429,
-                        detail="Rate limit exceeded. Please try again later."
-                    )
-                # Increment counter
-                await self.redis_client.incr(key)
-        
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.warning("Rate limiting error", error=str(e))
-            # Continue without rate limiting if Redis fails
-        
-        response = await call_next(request)
-        return response
+                await redis.incr(key)
+
+        except RuntimeError:
+            # Redis not yet initialised (e.g. during startup) – allow request
+            logger.debug("Redis not ready, skipping rate limit check")
+        except Exception as exc:
+            logger.warning("Rate limiting error, allowing request", error=str(exc))
+
+        return await call_next(request)

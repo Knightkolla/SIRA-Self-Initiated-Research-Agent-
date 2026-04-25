@@ -12,159 +12,181 @@ from core.config import settings
 
 logger = structlog.get_logger()
 
+_SS_FIELDS = "paperId,title,abstract,authors,year,publicationDate,openAccessPdf,citationCount,fieldsOfStudy,externalIds"
+
 
 class SemanticScholarClient(BaseScraper):
     """
-    Semantic Scholar scraper implementation.
-    Uses the free Semantic Scholar Academic Graph API.
+    Semantic Scholar scraper using the free Academic Graph API.
+    Supports batch paper lookups by paper ID in addition to keyword search.
     """
-    
+
     def __init__(self):
         super().__init__("semantic_scholar")
         self.base_url = settings.SEMANTIC_SCHOLAR_API_URL
         self.client = httpx.Client(timeout=30.0)
-    
-    def _search_impl(self, query: str, max_results: int = 10) -> List[PaperCreate]:
+
+    def get_source_name(self) -> str:
+        return "semantic_scholar"
+
+    # ------------------------------------------------------------------
+    # Public helpers
+    # ------------------------------------------------------------------
+
+    def get_papers_batch(self, paper_ids: List[str]) -> List[PaperCreate]:
         """
-        Search Semantic Scholar for papers matching the query.
-        
+        Fetch a batch of papers by their Semantic Scholar paper IDs.
+        The API accepts up to 500 IDs per request.
+
         Args:
-            query: Search query
-            max_results: Maximum number of results
-            
+            paper_ids: List of Semantic Scholar paper IDs
+
         Returns:
             List of PaperCreate objects
         """
-        # Enforce rate limit (1 second between requests for free tier)
+        if not paper_ids:
+            return []
+
+        papers: List[PaperCreate] = []
+        batch_size = 500
+
+        for i in range(0, len(paper_ids), batch_size):
+            batch = paper_ids[i : i + batch_size]
+            self._enforce_rate_limit(settings.SEMANTIC_SCHOLAR_RATE_LIMIT_SECONDS)
+
+            try:
+                response = self.client.post(
+                    f"{self.base_url}/paper/batch",
+                    params={"fields": _SS_FIELDS},
+                    json={"ids": batch},
+                )
+                response.raise_for_status()
+                for item in response.json():
+                    if item:
+                        paper = self._convert_to_paper(item)
+                        if paper:
+                            papers.append(paper)
+            except httpx.HTTPStatusError as exc:
+                logger.error(
+                    "HTTP error in batch fetch",
+                    status_code=exc.response.status_code,
+                    error=str(exc),
+                )
+                raise
+
+        return papers
+
+    # ------------------------------------------------------------------
+    # BaseScraper implementation
+    # ------------------------------------------------------------------
+
+    def _search_impl(self, query: str, max_results: int = 10) -> List[PaperCreate]:
+        """Search Semantic Scholar for papers matching the query."""
         self._enforce_rate_limit(settings.SEMANTIC_SCHOLAR_RATE_LIMIT_SECONDS)
-        
-        # Limit max results
+
         max_results = min(max_results, settings.SEMANTIC_SCHOLAR_MAX_RESULTS)
-        
-        papers = []
+        papers: List[PaperCreate] = []
         offset = 0
-        limit = min(100, max_results)  # API max is 100 per request
-        
+        limit = min(100, max_results)
+
         try:
             while len(papers) < max_results:
-                # Build request parameters
                 params = {
                     "query": query,
                     "offset": offset,
                     "limit": limit,
-                    "fields": "paperId,title,abstract,authors,year,publicationDate,openAccessPdf,citationCount,fieldsOfStudy"
+                    "fields": _SS_FIELDS,
                 }
-                
-                # Make API request
-                response = self.client.get(
-                    f"{self.base_url}/paper/search",
-                    params=params
-                )
+                response = self.client.get(f"{self.base_url}/paper/search", params=params)
                 response.raise_for_status()
-                
                 data = response.json()
-                
-                # Check if we have results
+
                 if "data" not in data or not data["data"]:
-                    logger.info("No more results from Semantic Scholar")
                     break
-                
-                # Convert results to papers
+
                 for result in data["data"]:
                     if len(papers) >= max_results:
                         break
-                    
                     paper = self._convert_to_paper(result)
-                    if paper:  # Only add if conversion was successful
+                    if paper:
                         papers.append(paper)
-                        logger.debug(f"Scraped paper: {paper.id} - {paper.title[:50]}")
-                
-                # Check if there are more results
+                        logger.debug("Scraped paper", paper_id=paper.id, title=paper.title[:50])
+
                 total = data.get("total", 0)
                 if offset + limit >= total or len(data["data"]) < limit:
                     break
-                
+
                 offset += limit
-                
-                # Enforce rate limit between pagination requests
                 if len(papers) < max_results:
                     self._enforce_rate_limit(settings.SEMANTIC_SCHOLAR_RATE_LIMIT_SECONDS)
-        
-        except httpx.HTTPStatusError as e:
-            logger.error(f"HTTP error from Semantic Scholar", status_code=e.response.status_code, error=str(e))
+
+        except httpx.HTTPStatusError as exc:
+            logger.error(
+                "HTTP error from Semantic Scholar",
+                status_code=exc.response.status_code,
+                error=str(exc),
+            )
             raise
-        except Exception as e:
-            logger.error(f"Error fetching from Semantic Scholar", error=str(e), query=query)
+        except Exception as exc:
+            logger.error("Error fetching from Semantic Scholar", error=str(exc), query=query)
             raise
-        
+
         return papers
-    
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
     def _convert_to_paper(self, result: dict) -> Optional[PaperCreate]:
-        """
-        Convert Semantic Scholar result to PaperCreate schema.
-        
-        Args:
-            result: Semantic Scholar result object
-            
-        Returns:
-            PaperCreate object or None if conversion fails
-        """
+        """Convert a Semantic Scholar API result dict to PaperCreate."""
         try:
-            # Extract paper ID
             paper_id = result.get("paperId")
             if not paper_id:
-                logger.warning("Paper missing ID, skipping")
                 return None
-            
-            # Extract title
+
             title = result.get("title", "")
             if not title:
-                logger.warning(f"Paper {paper_id} missing title, skipping")
                 return None
-            
-            # Extract authors
-            authors = []
-            if "authors" in result and result["authors"]:
-                authors = [author.get("name", "Unknown") for author in result["authors"]]
-            
-            # Extract abstract
+
+            authors = [a.get("name", "Unknown") for a in (result.get("authors") or [])]
             abstract = result.get("abstract")
-            
-            # Extract publication date
+
+            # Extract DOI from externalIds if available
+            external_ids = result.get("externalIds") or {}
+            doi = external_ids.get("DOI")
+
             published_date = None
-            if "publicationDate" in result and result["publicationDate"]:
+            if result.get("publicationDate"):
                 try:
                     published_date = datetime.fromisoformat(result["publicationDate"])
                 except (ValueError, TypeError):
-                    # Fallback to year if date parsing fails
-                    if "year" in result and result["year"]:
-                        published_date = datetime(result["year"], 1, 1)
-            
-            # Extract PDF URL (open access)
+                    pass
+            if published_date is None and result.get("year"):
+                published_date = datetime(result["year"], 1, 1)
+
             pdf_url = None
-            if "openAccessPdf" in result and result["openAccessPdf"]:
+            if result.get("openAccessPdf"):
                 pdf_url = result["openAccessPdf"].get("url")
-            
-            # Extract fields of study (categories)
-            categories = result.get("fieldsOfStudy", []) or []
-            
+
+            categories = result.get("fieldsOfStudy") or []
+
             return PaperCreate(
-                id=f"s2_{paper_id}",  # Prefix with 's2_' to distinguish from ArXiv
+                id=f"s2_{paper_id}",
                 title=title,
                 abstract=abstract,
                 authors=authors,
                 published_date=published_date,
-                updated_date=None,  # Semantic Scholar doesn't provide update dates
+                updated_date=None,
                 pdf_url=pdf_url,
                 source="semantic_scholar",
-                categories=categories
+                categories=categories,
+                doi=doi,
             )
-        
-        except Exception as e:
-            logger.error(f"Error converting Semantic Scholar result", error=str(e), result=result)
+
+        except Exception as exc:
+            logger.error("Error converting Semantic Scholar result", error=str(exc))
             return None
-    
+
     def __del__(self):
-        """Cleanup HTTP client"""
-        if hasattr(self, 'client'):
+        if hasattr(self, "client"):
             self.client.close()
